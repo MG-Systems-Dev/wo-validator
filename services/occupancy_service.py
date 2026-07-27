@@ -264,20 +264,69 @@ def ingest(property_id: int, records: list[dict]) -> dict:
     return {"processed": processed, "matched": matched, "unresolved": unresolved}
 
 
+def _ingest_renewals(property_id: int, renewals: list[dict]) -> dict:
+    """Upsert RENEWALS SIGNED identity fields — always writes both dates (self-heal)."""
+    processed = len(renewals)
+    matched = 0
+    unresolved = 0
+
+    by_unit: dict[str, dict] = {}
+    for rec in renewals:
+        key = rec["unit_number"]
+        existing = by_unit.get(key)
+        if existing is None:
+            by_unit[key] = rec
+            continue
+        # Prefer latest renewal start when the same unit appears more than once.
+        if rec["renewal_start_date"] > existing["renewal_start_date"]:
+            by_unit[key] = rec
+
+    for rec in by_unit.values():
+        unit_norm = normalize_unit_code(rec["unit_number"])
+        unit_row = unit_repository.get_by_code_norm(property_id, unit_norm)
+        if unit_row is None:
+            unresolved += 1
+            continue
+        occupancy_repository.upsert_renewal(
+            property_id,
+            unit_row["unit_id"],
+            rec["renewal_start_date"],
+            rec["original_move_in"],
+        )
+        matched += 1
+
+    logger.info(
+        "occupancy_service._ingest_renewals: property=%d processed=%d "
+        "unique=%d matched=%d unresolved=%d",
+        property_id, processed, len(by_unit), matched, unresolved,
+    )
+    return {
+        "renewals_processed": processed,
+        "renewals_matched": matched,
+        "renewals_unresolved": unresolved,
+    }
+
+
 def ingest_resident_activity(
     property_id: int,
     file_content: bytes,
     filename: str = "resident_activity.xls",
 ) -> dict:
-    """Parse a Resident Activity file and ingest move-in dates.
+    """Parse a Resident Activity file and ingest move-in + renewal identity.
 
-    Handles de-duplication: prefers "Current resident" rows; when multiple
-    current residents exist for the same unit, uses the latest move_in_date.
+    MOVE-INS: prefers "Current resident" rows; when multiple current residents
+    exist for the same unit, uses the latest move_in_date.
+
+    RENEWALS SIGNED: always upserts both original_move_in and renewal_start_date
+    (self-heals renewer identity after a turnover clear).
 
     Returns:
-        {"processed": int, "matched": int, "unresolved": int}
+        {"processed": int, "matched": int, "unresolved": int,
+         "renewals_processed": int, "renewals_matched": int, "renewals_unresolved": int}
     """
-    raw_records = resident_activity_parser.parse(file_content, filename)
+    parsed = resident_activity_parser.parse(file_content, filename)
+    raw_records = parsed["move_ins"]
+    renewals = parsed["renewals"]
 
     by_unit: dict[str, dict] = {}
     for rec in raw_records:
@@ -305,10 +354,14 @@ def ingest_resident_activity(
     ]
 
     logger.info(
-        "occupancy_service.ingest_resident_activity: %d raw records → %d after de-duplication",
-        len(raw_records), len(clean_records),
+        "occupancy_service.ingest_resident_activity: %d raw move-in records → "
+        "%d after de-duplication; %d raw renewal records",
+        len(raw_records), len(clean_records), len(renewals),
     )
+    # MOVE-INS first (may clear renewals on turnover), then RENEWALS re-asserts identity.
     result = ingest(property_id, clean_records)
+    renewal_result = _ingest_renewals(property_id, renewals)
+    result = {**result, **renewal_result}
     try:
         property_upload_snapshot_repository.upsert(
             property_id,
@@ -401,8 +454,12 @@ def ingest_pending_movings(
     return out
 
 
-def get_all_occupancy(property_id: int) -> dict[int, date | None]:
-    """Return {unit_id: move_in_date} for all loaded units in this property."""
+def get_all_occupancy(property_id: int) -> dict[int, dict]:
+    """Return occupancy rows for all loaded units in this property.
+
+    Each value:
+        ``move_in_date``, ``renewal_start_date``, ``original_move_in`` (date | None).
+    """
     return occupancy_repository.get_all_by_property(property_id)
 
 

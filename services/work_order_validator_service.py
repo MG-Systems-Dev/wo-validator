@@ -9,13 +9,14 @@ Classification rules — a row is **Make Ready** if **any** of the following hol
 1. **Service Category / Issue:** either column (case-insensitive) contains
    ``inspection and make ready`` or ``make ready``.
 
-2. **Move-in window (strict):** unit is known, move-in and created date exist, and
-   ``days_since_move_in`` is between ``-7`` and ``15`` (inclusive).
+2. **Move-in window (strict):** unit is known, is **not** a renewer (both
+   ``renewal_start_date`` and ``original_move_in`` present), move-in and created
+   date exist, and ``days_since_move_in`` is between ``-7`` and ``15`` (inclusive).
 
 3. **Move-in window (extended):** the unit appears in ``anchor_units`` — at least
    one **other** row for the same normalized unit qualified under the **strict**
    window only (not via text or assignee) — and ``days_since_move_in`` is between
-   ``-7`` and ``30`` (inclusive).
+   ``-7`` and ``30`` (inclusive). Renewers are excluded from both windows.
 
 4. **Assignee allowlist (last resort):** ``Assigned to`` matches a configured
    make-ready technician name (trim + case-insensitive). Does not apply to
@@ -101,6 +102,16 @@ def _excel_cell_str(val: object) -> str:
     if val is None or pd.isna(val):
         return ""
     return str(val).strip()
+
+
+def _is_renewer(occupancy_row: dict | None) -> bool:
+    """Renewer iff both renewal_start_date and original_move_in are non-null."""
+    if not occupancy_row:
+        return False
+    return (
+        occupancy_row.get("renewal_start_date") is not None
+        and occupancy_row.get("original_move_in") is not None
+    )
 
 
 def _is_make_ready_by_service_category_or_issue(rec: dict) -> bool:
@@ -227,14 +238,14 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
         if _date_col in df.columns:
             df[_date_col] = coerce_datetime_series(df[_date_col])
 
-    occupancy: dict[int, date | None] = occupancy_service.get_all_occupancy(property_id)
+    occupancy: dict[int, dict] = occupancy_service.get_all_occupancy(property_id)
 
     unit_rows = unit_repository.get_by_property(property_id, active_only=False)
     unit_lookup: dict[str, int] = {
         row["unit_code_norm"]: row["unit_id"] for row in unit_rows
     }
 
-    # Pass A: build per-row timing + anchor units (strict move-in only).
+    # Pass A: build per-row timing + anchor units (strict move-in only; renewers excluded).
     row_context: list[dict] = []
     anchor_units: set[str] = set()
 
@@ -243,11 +254,13 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
         location = str(rec.get("Location") or "").strip()
         unit_norm = normalize_unit_code(location)
         unit_id = unit_lookup.get(unit_norm)
+        occ = occupancy.get(unit_id) if unit_id is not None else None
+        is_renewer = _is_renewer(occ)
 
         days_since: int | None = None
         move_in: date | None = None
-        if unit_id is not None:
-            move_in = occupancy.get(unit_id)
+        if unit_id is not None and occ is not None:
+            move_in = occ.get("move_in_date")
             created_raw = rec.get("Created date")
             if move_in is not None and pd.notna(created_raw):
                 try:
@@ -257,13 +270,40 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
                     pass
 
         by_move_in_strict = (
-            unit_id is not None
+            not is_renewer
+            and unit_id is not None
             and move_in is not None
             and days_since is not None
             and MAKE_READY_MIN_DAYS <= days_since <= MAKE_READY_MAX_DAYS
         )
         if by_move_in_strict:
             anchor_units.add(unit_norm)
+
+        # Observability: renewer would otherwise sit in the move-in window band.
+        if (
+            is_renewer
+            and unit_id is not None
+            and move_in is not None
+            and days_since is not None
+            and MAKE_READY_MIN_DAYS <= days_since <= MAKE_READY_EXTENDED_MAX_DAYS
+        ):
+            created_for_log = None
+            created_raw = rec.get("Created date")
+            if pd.notna(created_raw):
+                try:
+                    created_for_log = pd.Timestamp(created_raw).date()
+                except Exception:
+                    created_for_log = created_raw
+            logger.info(
+                "work_order_validator_service: renewal move-in veto unit=%s "
+                "renewal_start_date=%s original_move_in=%s created_date=%s "
+                "days_since_move_in=%s",
+                unit_norm,
+                occ.get("renewal_start_date") if occ else None,
+                occ.get("original_move_in") if occ else None,
+                created_for_log,
+                days_since,
+            )
 
         row_context.append(
             {
@@ -274,6 +314,7 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
                 "move_in": move_in,
                 "days_since": days_since,
                 "by_move_in_strict": by_move_in_strict,
+                "is_renewer": is_renewer,
             }
         )
 
@@ -286,6 +327,7 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
         move_in = ctx["move_in"]
         days_since = ctx["days_since"]
         by_move_in_strict = ctx["by_move_in_strict"]
+        is_renewer = ctx["is_renewer"]
 
         phase = _extract_phase(location)
         building = _extract_building(location)
@@ -294,7 +336,8 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
 
         by_service_text = _is_make_ready_by_service_category_or_issue(rec)
         by_move_in_extended = (
-            unit_id is not None
+            not is_renewer
+            and unit_id is not None
             and move_in is not None
             and days_since is not None
             and unit_norm in anchor_units
@@ -312,9 +355,13 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
             if wo == "Service Technician":
                 wo = _refine_service_technician_label(location)
         else:
-            wo = _classify(days_since, move_in, unit_found=True)
-            if wo == "Service Technician":
+            # Renewers must not get Make Ready from _classify's move-in window either.
+            if is_renewer:
                 wo = _refine_service_technician_label(location)
+            else:
+                wo = _classify(days_since, move_in, unit_found=True)
+                if wo == "Service Technician":
+                    wo = _refine_service_technician_label(location)
 
         rec["wo_classification"] = wo
         rec["days_since_move_in"] = days_since
