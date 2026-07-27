@@ -152,6 +152,7 @@ def test_renewer_assignee_allowlist_still_make_ready() -> None:
     "unit,move_in,created,orig,renewal_start",
     [
         ("4-07-5774", date(2026, 3, 12), date(2026, 3, 13), date(2009, 10, 20), date(2025, 12, 27)),
+        # Synthetic Created inside strict window — direct veto assertion (not discovery dates).
         ("3-26-0203", date(2026, 3, 4), date(2026, 3, 10), date(2023, 5, 2), date(2025, 9, 12)),
         ("3-32-0207", date(2026, 3, 28), date(2026, 4, 2), date(2024, 4, 30), date(2025, 7, 30)),
     ],
@@ -163,11 +164,7 @@ def test_discovery_regression_units_not_make_ready_via_window(
     orig: date,
     renewal_start: date,
 ) -> None:
-    """Seeded discovery units: with renewal identity, move-in window must not fire.
-
-    For 3-26-0203 discovery Created was +28 days (extended-only); here Created is
-    placed inside the strict window so the veto is exercised directly.
-    """
+    """Seeded discovery units: with renewal identity, move-in window must not fire."""
     unit_rows = [{"unit_code_norm": unit, "unit_id": 1}]
     occupancy = {
         1: {
@@ -190,6 +187,36 @@ def test_discovery_regression_units_not_make_ready_via_window(
             }
         ],
     )
+    assert rows[0]["wo_classification"] != "Make Ready"
+    assert rows[0]["wo_classification"] == "Service Technician"
+
+
+def test_discovery_regression_3_26_0203_real_plus28_day_values() -> None:
+    """Real discovery values for 3-26-0203: Created is +28 days after stale move_in_date."""
+    unit = "3-26-0203"
+    unit_rows = [{"unit_code_norm": unit, "unit_id": 1}]
+    occupancy = {
+        1: {
+            "move_in_date": date(2026, 3, 4),
+            "renewal_start_date": date(2025, 9, 12),
+            "original_move_in": date(2023, 5, 2),
+        }
+    }
+    rows = _run_validate(
+        occupancy,
+        unit_rows,
+        [
+            {
+                "Number": "1",
+                "Location": unit,
+                "Created date": date(2026, 4, 1),
+                "Service Category": "General",
+                "Issue": "Repair",
+                "Assigned to": "Unassigned",
+            }
+        ],
+    )
+    assert rows[0]["days_since_move_in"] == 28
     assert rows[0]["wo_classification"] != "Make Ready"
     assert rows[0]["wo_classification"] == "Service Technician"
 

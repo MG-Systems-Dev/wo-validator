@@ -279,14 +279,8 @@ def validate(property_id: int, sr_file_content: bytes) -> list[dict]:
         if by_move_in_strict:
             anchor_units.add(unit_norm)
 
-        # Observability: renewer would otherwise sit in the move-in window band.
-        if (
-            is_renewer
-            and unit_id is not None
-            and move_in is not None
-            and days_since is not None
-            and MAKE_READY_MIN_DAYS <= days_since <= MAKE_READY_EXTENDED_MAX_DAYS
-        ):
+        # Observability: Gate B skips move-in windows for every renewer — log all vetoes.
+        if is_renewer:
             created_for_log = None
             created_raw = rec.get("Created date")
             if pd.notna(created_raw):
