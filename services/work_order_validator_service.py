@@ -11,12 +11,12 @@ Classification rules — a row is **Make Ready** if **any** of the following hol
 
 2. **Move-in window (strict):** unit is known, is **not** a renewer (both
    ``renewal_start_date`` and ``original_move_in`` present), move-in and created
-   date exist, and ``days_since_move_in`` is between ``-7`` and ``15`` (inclusive).
+   date exist, and ``days_since_move_in`` is between ``-14`` and ``15`` (inclusive).
 
 3. **Move-in window (extended):** the unit appears in ``anchor_units`` — at least
    one **other** row for the same normalized unit qualified under the **strict**
    window only (not via text or assignee) — and ``days_since_move_in`` is between
-   ``-7`` and ``30`` (inclusive). Renewers are excluded from both windows.
+   ``-14`` and ``30`` (inclusive). Renewers are excluded from both windows.
 
 4. **Assignee allowlist (last resort):** ``Assigned to`` matches a configured
    make-ready technician name (trim + case-insensitive). Does not apply to
@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Classification thresholds
 # ---------------------------------------------------------------------------
-MAKE_READY_MIN_DAYS = -7   # pre-move-in prep window
+MAKE_READY_MIN_DAYS = -14  # pre-move-in prep window
 MAKE_READY_MAX_DAYS = 15   # post-move-in grace window (strict)
 MAKE_READY_EXTENDED_MAX_DAYS = 30  # extended upper bound when unit is anchored
 
