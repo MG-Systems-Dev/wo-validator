@@ -31,11 +31,12 @@ Built to replace manual spreadsheet triage with a repeatable, data-driven workfl
 | Layer | Technology |
 |-------|------------|
 | UI | [Streamlit](https://streamlit.io/) `>=1.35` |
-| Database | PostgreSQL on [Supabase](https://supabase.com/) via Transaction Pooler (port `6543`) |
+| Host / DB | [Railway](https://railway.app/) + Railway Postgres |
+| Auth | Local bcrypt passwords in `users.password_hash` |
 | Driver | `psycopg2` with `RealDictCursor`, thread-local connections |
 | Data | `pandas`, `openpyxl`, `xlrd` |
 
-No ORM — raw parameterized SQL throughout for Supabase/PgBouncer compatibility.
+No ORM — raw parameterized SQL throughout.
 
 ---
 
@@ -52,18 +53,18 @@ Database  (db/)          → Thread-local psycopg2 connections
 ```
 
 ```
-wo_standalone/
+wo-validator/
 ├── app.py                        # Entrypoint
-├── config/settings.py            # Secrets & env resolution
+├── config/settings.py            # Secrets & env resolution (APP_MODE)
 ├── db/
 │   ├── connection.py             # Thread-local connections + transaction()
 │   ├── migration_runner.py       # Read-only schema check at startup
-│   ├── migrations/               # 001–004, applied manually
+│   ├── migrations/               # 001–007, applied manually
 │   └── repository/               # property, unit, occupancy, movings, users
 ├── domain/
 │   └── unit_identity.py          # normalize, parse, compose identity key
 ├── services/
-│   ├── auth_service.py           # Supabase Auth (GoTrue) wrapper
+│   ├── auth_service.py           # Local bcrypt auth
 │   ├── occupancy_service.py
 │   ├── property_service.py
 │   ├── unit_service.py
@@ -73,11 +74,13 @@ wo_standalone/
 │   │   └── resident_activity_parser.py
 │   └── report_operations/
 │       └── active_sr_report.py   # East/West ASR workbook builder
+├── docs/
+│   └── DEPLOY_RAILWAY.md         # Dual-service Railway checklist
 └── ui/
-    ├── auth.py                   # Supabase Auth login + first-run bootstrap
+    ├── auth.py                   # Login + APP_MODE bootstrap
     ├── units_page.py             # Unit master import
     └── screens/
-        ├── admin_page.py         # User management (admin-only)
+        ├── admin_page.py         # User management (admin service)
         └── work_order_validator.py
 ```
 
@@ -88,7 +91,7 @@ wo_standalone/
 ### Prerequisites
 
 - Python 3.10+
-- A PostgreSQL database (Supabase recommended)
+- A PostgreSQL database (Railway Postgres recommended)
 
 ### 1. Install dependencies
 
@@ -105,36 +108,26 @@ cp .streamlit/secrets.toml.example .streamlit/secrets.toml
 ```
 
 ```toml
-# Option A — Split keys (recommended)
-DATABASE_HOST     = "aws-0-us-west-2.pooler.supabase.com"
-DATABASE_USER     = "postgres.your-project-ref"
-DATABASE_PASSWORD = "your-database-password"
-DATABASE_PORT     = "6543"
-DATABASE_NAME     = "postgres"
-DATABASE_SSLMODE  = "require"
+DATABASE_URL = "postgresql://postgres:PASSWORD@HOST:5432/railway"
+# or split DATABASE_HOST / DATABASE_USER / DATABASE_PASSWORD / ...
 
-# Option B — Full URI
-# DATABASE_URL = "postgresql://postgres.ref:password@host:6543/postgres?pgbouncer=true"
-
-# Supabase Auth (Settings → API in Supabase Dashboard)
-SUPABASE_URL             = "https://your-project-ref.supabase.co"
-SUPABASE_ANON_KEY        = "eyJ..."
-SUPABASE_SERVICE_ROLE_KEY = "eyJ..."
-
-# AUTH_DISABLED    = "true"   # skip login for local dev
+APP_MODE = "user"   # or "admin" for the open admin surface
 ```
 
-> Streamlit secrets take precedence over environment variables by design.
+On Railway, set the same keys as service Variables (preferred).
 
 ### 3. Apply database migrations
 
-Run these **manually** in the Supabase SQL Editor (or any Postgres client), in order:
+Run these **manually** in order (Railway Query UI, `psql`, or `scripts/apply_sql_migration.py`):
 
 ```
 db/migrations/001_schema.sql
 db/migrations/002_unit_movings.sql
 db/migrations/003_unit_occupancy_global.sql
 db/migrations/004_users.sql
+db/migrations/005_property_upload_snapshot.sql
+db/migrations/006_occupancy_renewal_fields.sql
+db/migrations/007_user_password_hash.sql
 ```
 
 The app verifies tables exist at startup but never applies migrations automatically.
@@ -147,35 +140,38 @@ streamlit run app.py
 
 ---
 
-## Deployment
+## Deployment (Railway)
 
-Designed for **Streamlit Community Cloud** + **Supabase**:
+Designed for **two Railway services** + **one Railway Postgres**:
 
-1. Push to GitHub.
-2. In Streamlit Cloud, set the main file path to `app.py`.
-3. Add secrets via the Streamlit Cloud dashboard (same keys as `secrets.toml`).
-4. Connect to Supabase using the **Transaction Pooler** endpoint (port `6543`).
+| Service | `APP_MODE` | Behavior |
+|---------|------------|----------|
+| `wo-app` | `user` | Login required; operators |
+| `wo-admin` | `admin` | No login; gate with Cloudflare Access |
+
+Full steps: [docs/DEPLOY_RAILWAY.md](docs/DEPLOY_RAILWAY.md).
+
+Dockerfile binds to `$PORT` for Railway.
 
 ---
 
 ## Authentication
 
-Powered by **Supabase Auth** (GoTrue). Passwords are managed by Supabase — no credentials stored in the app database.
+Local email/password with bcrypt hashes in `users.password_hash`. Sessions live in Streamlit `session_state` (no JWT).
 
 | Scenario | What happens |
 |----------|--------------|
-| **First run** (no users in DB) | "Create First Admin" form appears — no prior login needed |
-| **Admin user** (`is_admin = true`) | Full access to all properties + Admin page (user management) |
+| **`APP_MODE=user`** | Login required; no Admin nav / create-property |
+| **`APP_MODE=admin`** | No login; Admin + create property + all pages |
+| **First run** (user mode, no users) | "Create First Admin" form |
 | **Regular user** | Sees only properties assigned via `user_properties` |
-| **`AUTH_DISABLED = "true"`** | Skip login entirely (local dev) |
+| Legacy **`AUTH_DISABLED=true`** | Treated as `APP_MODE=admin` |
 
-Admins can create users, assign property access, and deactivate accounts from the **Admin** page in the sidebar.
+Create operators from the **admin** service Admin page.
 
 ---
 
 ## Database Schema
-
-Eight tables across four migrations:
 
 | Table | Purpose |
 |-------|---------|
@@ -185,8 +181,9 @@ Eight tables across four migrations:
 | `unit` | Normalized unit with identity key, floor plan, sq ft |
 | `unit_occupancy_global` | Current move-in date per unit — drives classification |
 | `unit_movings` | Historical move-in log |
-| `users` | App-level profile keyed by Supabase Auth UUID |
+| `users` | App profile + `password_hash` (bcrypt) |
 | `user_properties` | Maps users to the properties they can access |
+| `property_upload_snapshot` | Persisted upload/report snapshots |
 
 ---
 

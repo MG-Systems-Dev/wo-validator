@@ -4,11 +4,33 @@ from psycopg2.extras import RealDictCursor
 
 from db.connection import get_connection, transaction
 
+_USER_SAFE_COLUMNS = (
+    "user_id, email, username, is_admin, is_active, created_at, updated_at"
+)
+
 
 def get_user_by_id(user_id: str) -> dict | None:
     conn = get_connection()
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+        cur.execute(
+            f"SELECT {_USER_SAFE_COLUMNS} FROM users WHERE user_id = %s",
+            (user_id,),
+        )
+        return cur.fetchone()
+
+
+def get_user_by_email_for_auth(email: str) -> dict | None:
+    """Return profile including password_hash for sign-in verification only."""
+    conn = get_connection()
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT user_id, email, username, is_admin, is_active, password_hash
+            FROM users
+            WHERE lower(email) = lower(%s)
+            """,
+            (email,),
+        )
         return cur.fetchone()
 
 
@@ -19,16 +41,23 @@ def count_users() -> int:
         return cur.fetchone()[0]
 
 
-def create_user(user_id: str, email: str, username: str, is_admin: bool) -> dict:
+def create_user(
+    user_id: str,
+    email: str,
+    username: str,
+    is_admin: bool,
+    *,
+    password_hash: str,
+) -> dict:
     conn = get_connection()
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(
-            """
-            INSERT INTO users (user_id, email, username, is_admin)
-            VALUES (%s, %s, %s, %s)
-            RETURNING *
+            f"""
+            INSERT INTO users (user_id, email, username, is_admin, password_hash)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING {_USER_SAFE_COLUMNS}
             """,
-            (user_id, email, username, is_admin),
+            (user_id, email, username, is_admin, password_hash),
         )
         return cur.fetchone()
 
@@ -45,7 +74,9 @@ def set_user_active(user_id: str, is_active: bool) -> None:
 def list_users() -> list[dict]:
     conn = get_connection()
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT * FROM users ORDER BY username")
+        cur.execute(
+            f"SELECT {_USER_SAFE_COLUMNS} FROM users ORDER BY username"
+        )
         return cur.fetchall()
 
 
@@ -72,7 +103,10 @@ def set_user_properties(user_id: str, property_ids: list[int]) -> None:
 
 
 def list_all_users_with_properties() -> list[dict]:
-    """Return all users with their assigned property_ids aggregated into a list."""
+    """Return all users with their assigned property_ids aggregated into a list.
+
+    Never includes password_hash.
+    """
     conn = get_connection()
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(
@@ -91,7 +125,7 @@ def list_all_users_with_properties() -> list[dict]:
                 ) AS property_ids
             FROM users u
             LEFT JOIN user_properties up ON up.user_id = u.user_id
-            GROUP BY u.user_id
+            GROUP BY u.user_id, u.email, u.username, u.is_admin, u.is_active, u.created_at
             ORDER BY u.username
             """
         )

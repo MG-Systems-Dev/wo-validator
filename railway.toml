@@ -1,0 +1,9 @@
+# Shared build config for wo-app and wo-admin (same image, different APP_MODE).
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/_stcore/health"
+healthcheckTimeout = 40
+restartPolicyType = "ON_FAILURE"

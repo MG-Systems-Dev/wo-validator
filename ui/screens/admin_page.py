@@ -1,7 +1,7 @@
-"""Admin page — user management (admin-only).
+"""Admin page — user management (admin service only).
 
 Allows admins to:
-  - Create users (Supabase Auth + public.users + user_properties)
+  - Create users (local bcrypt password + public.users + user_properties)
   - Deactivate / reactivate users
   - Assign / remove properties per user
 """
@@ -48,8 +48,9 @@ def _render_create_user_section() -> None:
             st.error("Email, username, and password are required.")
             return
         try:
-            user_id = auth_service.create_auth_user(email, password)
-            user_repository.create_user(user_id, email, username, is_admin)
+            user_id = auth_service.create_user(
+                email, username, password, is_admin=is_admin
+            )
             property_ids = [prop_options[n] for n in selected_names]
             if property_ids:
                 user_repository.set_user_properties(user_id, property_ids)
@@ -69,7 +70,7 @@ def _render_user_table() -> None:
     prop_name_by_id = {p["property_id"]: p["name"] for p in all_properties}
     prop_options = {p["name"]: p["property_id"] for p in all_properties}
 
-    current_user_id = st.session_state.get("supabase_user_id")
+    current_user_id = st.session_state.get("user_id")
 
     for user in users:
         uid = str(user["user_id"])

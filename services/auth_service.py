@@ -1,118 +1,90 @@
-"""Supabase Auth service — wraps the supabase-py GoTrue client.
+"""Local email + password auth (bcrypt hashes in public.users).
 
-Two cached singletons per worker process:
-  - anon client  : user-facing sign-in / sign-out / token refresh
-  - admin client : admin operations (create_auth_user)
-
-The JWT session (access_token, refresh_token) is stored in st.session_state
-by the caller — this module is stateless.
+Sessions live in Streamlit session_state (managed by ui/auth.py).
+This module is stateless — no JWT, no external auth provider.
 """
 
 from __future__ import annotations
 
-import time
+import uuid
 
-import streamlit as st
-from supabase import create_client, Client
+import bcrypt
 
-from config.settings import SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL
+from db.repository import user_repository
 
 
-@st.cache_resource
-def get_client() -> Client:
-    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
-        raise RuntimeError(
-            "SUPABASE_URL and SUPABASE_ANON_KEY must be set in .streamlit/secrets.toml"
+def hash_password(password: str) -> str:
+    if not password or not str(password).strip():
+        raise RuntimeError("Password is required.")
+    hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
+    return hashed.decode("utf-8")
+
+
+def verify_password(password: str, password_hash: str | None) -> bool:
+    if not password_hash:
+        return False
+    try:
+        return bcrypt.checkpw(
+            password.encode("utf-8"),
+            password_hash.encode("utf-8"),
         )
-    return create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
-
-
-@st.cache_resource
-def get_admin_client() -> Client:
-    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
-        raise RuntimeError(
-            "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in .streamlit/secrets.toml"
-        )
-    return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    except (ValueError, TypeError):
+        return False
 
 
 def sign_in(email: str, password: str) -> dict:
-    """Sign in with email + password.
+    """Verify email + password against local users table.
 
     Returns:
-        {user_id, access_token, refresh_token, expires_at}
+        {user_id}
     Raises:
-        RuntimeError on invalid credentials or Supabase error.
+        RuntimeError on invalid credentials or inactive account.
     """
-    try:
-        response = get_client().auth.sign_in_with_password({"email": email, "password": password})
-    except Exception as exc:
-        raise RuntimeError(str(exc)) from exc
+    email = (email or "").strip().lower()
+    if not email or not password:
+        raise RuntimeError("Invalid email or password.")
 
-    session = response.session
-    user = response.user
-    if session is None or user is None:
-        raise RuntimeError("Sign-in failed — no session returned.")
+    row = user_repository.get_user_by_email_for_auth(email)
+    if row is None or not verify_password(password, row.get("password_hash")):
+        raise RuntimeError("Invalid email or password.")
+    if not row.get("is_active", True):
+        raise RuntimeError("Account is deactivated — contact an administrator.")
 
-    return {
-        "user_id": str(user.id),
-        "access_token": session.access_token,
-        "refresh_token": session.refresh_token,
-        "expires_at": time.time() + (session.expires_in or 3600),
-    }
+    return {"user_id": str(row["user_id"])}
 
 
-def refresh_session(refresh_token: str) -> dict:
-    """Refresh using the refresh token. Returns same shape as sign_in().
+def create_user(
+    email: str,
+    username: str,
+    password: str,
+    *,
+    is_admin: bool = False,
+) -> str:
+    """Create a user with a bcrypt password hash.
 
-    Raises RuntimeError if the session is revoked or the token is expired.
+    Returns the new user_id (UUID string).
+    Raises RuntimeError on failure (duplicate email/username, empty fields).
     """
+    email = (email or "").strip().lower()
+    username = (username or "").strip()
+    if not email or not username or not password:
+        raise RuntimeError("Email, username, and password are required.")
+
+    user_id = str(uuid.uuid4())
+    password_hash = hash_password(password)
     try:
-        response = get_client().auth.refresh_session(refresh_token)
-    except Exception as exc:
-        raise RuntimeError(str(exc)) from exc
-
-    session = response.session
-    user = response.user
-    if session is None or user is None:
-        raise RuntimeError("Token refresh failed.")
-
-    return {
-        "user_id": str(user.id),
-        "access_token": session.access_token,
-        "refresh_token": session.refresh_token,
-        "expires_at": time.time() + (session.expires_in or 3600),
-    }
-
-
-def sign_out(access_token: str, refresh_token: str) -> None:
-    """Sign out the current user. Silently ignores errors."""
-    try:
-        client = get_client()
-        client.auth.set_session(access_token, refresh_token)
-        client.auth.sign_out()
-    except Exception:
-        pass
-
-
-def create_auth_user(email: str, password: str) -> str:
-    """Create a new Supabase Auth user via the admin API.
-
-    Returns the new user's UUID as a string.
-    Raises RuntimeError on failure.
-    """
-    try:
-        response = get_admin_client().auth.admin.create_user(
-            {
-                "email": email,
-                "password": password,
-                "email_confirm": True,
-            }
+        user_repository.create_user(
+            user_id,
+            email,
+            username,
+            is_admin,
+            password_hash=password_hash,
         )
     except Exception as exc:
         raise RuntimeError(str(exc)) from exc
+    return user_id
 
-    if response.user is None:
-        raise RuntimeError("User creation failed — no user returned.")
 
-    return str(response.user.id)
+def sign_out() -> None:
+    """No server-side session to revoke; UI clears session_state."""
+    return None

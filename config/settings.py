@@ -139,8 +139,28 @@ def is_truthy_setting(key: str) -> bool:
 
 
 DATABASE_URL = get_setting("DATABASE_URL", "")
-AUTH_DISABLED = is_truthy_setting("AUTH_DISABLED")
 
-SUPABASE_URL = get_setting("SUPABASE_URL", "")
-SUPABASE_ANON_KEY = get_setting("SUPABASE_ANON_KEY", "")
-SUPABASE_SERVICE_ROLE_KEY = get_setting("SUPABASE_SERVICE_ROLE_KEY", "")
+
+def resolve_app_mode() -> str:
+    """Return ``user`` or ``admin``.
+
+    ``APP_MODE`` wins when set. Legacy ``AUTH_DISABLED=true`` maps to ``admin``.
+    Default is ``user`` (login required).
+    """
+    raw = get_setting("APP_MODE", "")
+    if isinstance(raw, str) and raw.strip():
+        mode = raw.strip().lower()
+        if mode in ("user", "admin"):
+            return mode
+        raise RuntimeError(
+            f"Invalid APP_MODE={raw!r}. Expected 'user' or 'admin'."
+        )
+    if is_truthy_setting("AUTH_DISABLED"):
+        return "admin"
+    return "user"
+
+
+APP_MODE = resolve_app_mode()
+IS_ADMIN_MODE = APP_MODE == "admin"
+# Deprecated alias — prefer APP_MODE=admin
+AUTH_DISABLED = IS_ADMIN_MODE

@@ -1,17 +1,19 @@
 """Work Order App — Streamlit entrypoint.
 
 Run locally:
-    streamlit run wo_standalone/app.py
+    streamlit run app.py
 
-Deploy to Streamlit Cloud:
-    Set main file path to: wo_standalone/app.py
-    Add secrets in the Streamlit Cloud dashboard (see .streamlit/secrets.toml.example).
+Deploy on Railway (two services, same image):
+    wo-app:   APP_MODE=user
+    wo-admin: APP_MODE=admin
+    Both share DATABASE_URL from Railway Postgres.
 """
 
 from __future__ import annotations
 
 import streamlit as st
 
+from config.settings import IS_ADMIN_MODE
 from db.migration_runner import assert_schema_ready
 from services import property_service
 from ui.auth import require_auth, sign_out_current_user
@@ -57,10 +59,14 @@ def _render_sidebar() -> str:
                 st.info("No properties assigned — contact an administrator.")
                 st.session_state.property_id = None
         else:
-            st.info("No properties yet — create one below.")
+            if IS_ADMIN_MODE:
+                st.info("No properties yet — create one below.")
+            else:
+                st.info("No properties yet — ask an administrator to create one.")
             st.session_state.property_id = None
 
-        if is_admin:
+        # Create property only on admin service
+        if IS_ADMIN_MODE:
             new_name = st.text_input("New property", key="wo_new_property", placeholder="Name")
             if st.button("Create property", key="wo_create_property"):
                 name = new_name.strip()
@@ -78,7 +84,7 @@ def _render_sidebar() -> str:
 
         st.divider()
         pages = ["Work Order Validator", "Report", "Units"]
-        if is_admin:
+        if IS_ADMIN_MODE:
             pages.append("Admin")
         page = st.radio(
             "Pages",
@@ -87,12 +93,15 @@ def _render_sidebar() -> str:
         )
 
         st.divider()
-        username = st.session_state.get("user_username", "")
-        if username:
-            st.caption(f"Signed in as **{username}**")
-        if st.button("Log out", key="wo_logout"):
-            sign_out_current_user()
-            st.rerun()
+        if IS_ADMIN_MODE:
+            st.caption("Admin mode")
+        else:
+            username = st.session_state.get("user_username", "")
+            if username:
+                st.caption(f"Signed in as **{username}**")
+            if st.button("Log out", key="wo_logout"):
+                sign_out_current_user()
+                st.rerun()
 
     return page
 
@@ -105,7 +114,7 @@ def main() -> None:
     st.session_state.setdefault("property_id", None)
     st.session_state.setdefault("user_is_admin", False)
     st.session_state.setdefault("user_allowed_properties", [])
-    st.session_state.setdefault("supabase_user_id", None)
+    st.session_state.setdefault("user_id", None)
 
     # Schema check — runs once per worker process via @st.cache_resource
     try:

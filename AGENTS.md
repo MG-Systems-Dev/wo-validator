@@ -60,7 +60,7 @@ Instead — simulate their behavior:
 ## Project-Specific Agents
 
 None defined yet. This project is the Work Order Validator — a standalone Streamlit app
-backed by Supabase/Postgres. Add agents specific to this project here as they emerge.
+backed by Railway Postgres. Add agents specific to this project here as they emerge.
 
 ---
 
@@ -68,7 +68,7 @@ backed by Supabase/Postgres. Add agents specific to this project here as they em
 
 1. Read `~/.claude/memory/` before starting
 2. Never contradict `decisions.md`
-3. Never store secrets in code — use `.streamlit/secrets.toml` (git-ignored)
+3. Never store secrets in code — use `.streamlit/secrets.toml` or Railway Variables (git-ignored)
 4. Never use ORM — raw parameterized SQL throughout (psycopg2 + RealDictCursor)
 5. Always use parameterized SQL
 6. Log significant decisions to `decisions.md`
@@ -77,5 +77,6 @@ backed by Supabase/Postgres. Add agents specific to this project here as they em
 9. Respect the 5-layer architecture: UI → Services → Domain → Repositories → Database
 10. Cross-layer calls allowed downward only — never skip layers
 11. Thread-local DB connection only (`db/connection.py`) — Streamlit spawns multiple workers
-12. Supabase Transaction Pooler port is `6543`, not `5432`
+12. Dual deploy: `APP_MODE=user` (login) and `APP_MODE=admin` (no login); gate admin URL externally
 13. `services/report_operations/active_sr_report.py` is 904 lines — read fully before modifying
+14. Railway deploy checklist: `docs/DEPLOY_RAILWAY.md`

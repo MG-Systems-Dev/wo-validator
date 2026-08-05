@@ -11,7 +11,7 @@ streamlit run app.py
 
 ## Database Setup
 
-Migrations are applied manually — never run automatically. Apply in order via Supabase SQL Editor:
+Migrations are applied manually — never run automatically. Apply in order via Railway Postgres (Query UI / `psql`) or any Postgres client:
 
 ```
 db/migrations/001_schema.sql
@@ -19,28 +19,26 @@ db/migrations/002_unit_movings.sql
 db/migrations/003_unit_occupancy_global.sql
 db/migrations/004_users.sql
 db/migrations/005_property_upload_snapshot.sql
+db/migrations/006_occupancy_renewal_fields.sql
+db/migrations/007_user_password_hash.sql
 ```
 
 Migration runner at startup is **read-only** (verifies tables exist, does not apply changes).
 
 ## Secrets Configuration
 
-Create `.streamlit/secrets.toml` (git-ignored):
+Create `.streamlit/secrets.toml` (git-ignored), or set the same keys as Railway Variables:
 
 ```toml
-DATABASE_HOST = "..."
-DATABASE_PASSWORD = "..."
-DATABASE_USER = "postgres"
-DATABASE_NAME = "postgres"
-DATABASE_SSLMODE = "require"
+DATABASE_URL = "postgresql://..."
+# or split DATABASE_HOST / DATABASE_USER / DATABASE_PASSWORD / DATABASE_PORT / DATABASE_NAME / DATABASE_SSLMODE
 
-SUPABASE_URL = "https://your-project-ref.supabase.co"
-SUPABASE_ANON_KEY = "eyJ..."
-SUPABASE_SERVICE_ROLE_KEY = "eyJ..."
-# AUTH_DISABLED = "true"  # skip login for local dev
+APP_MODE = "user"   # user = login required; admin = no login (admin service only)
 ```
 
 Streamlit secrets take precedence over environment variables by design — prevents shell `export` from overriding deployed config.
+
+Deploy checklist: [docs/DEPLOY_RAILWAY.md](docs/DEPLOY_RAILWAY.md).
 
 ## Architecture
 
@@ -56,9 +54,9 @@ Database (db/)        → Thread-local psycopg2 (safe for Streamlit workers)
 
 ### Key Design Rules
 
-- **No ORM** — raw parameterized SQL throughout; keeps Supabase/pgBouncer compatibility
+- **No ORM** — raw parameterized SQL throughout
 - **Thread-local DB connection** — `db/connection.py` uses `threading.local()` because Streamlit spawns multiple worker threads
-- **Supabase Transaction Pooler** — connect on port `6543` (PgBouncer), not `5432`
+- **Railway Postgres** — both `wo-app` and `wo-admin` share one `DATABASE_URL`
 - **All data is property-scoped** — `property_id` is always a scope key; same unit code can exist in different properties
 - **Transactions for multi-write operations** — use `with transaction():` to wrap related inserts/upserts
 
@@ -91,13 +89,13 @@ Declarative pipeline using `FilterParams`, `SheetDef`, `ReportConfig` dataclasse
 
 ### Authentication (`ui/auth.py` + `services/auth_service.py`)
 
-Supabase Auth (GoTrue) handles email/password sign-in. App-level profiles live in the `users` table (keyed by Supabase Auth UUID); property access is controlled via `user_properties`.
+Local bcrypt passwords in `users.password_hash`. Dual Railway services via `APP_MODE`:
 
-- **First run** — if `users` table is empty, a "Create First Admin" form appears (no prior auth needed)
-- **Admin** — `is_admin = true` users see all properties and the Admin page (user management)
-- **Regular user** — sees only properties assigned via `user_properties`
-- **`AUTH_DISABLED = "true"`** — skip login entirely (local dev)
-- **Admin page** (`ui/screens/admin_page.py`) — create users, assign properties, deactivate accounts
+- **`APP_MODE=user`** — login required; no Admin nav / create-property; property scoping via `user_properties`
+- **`APP_MODE=admin`** — no login; full admin UI; **must** gate URL with Cloudflare Access
+- **First run** (user mode, empty `users`) — "Create First Admin" form
+- **Admin page** (`ui/screens/admin_page.py`) — create users, assign properties, deactivate accounts (admin service only)
+- Legacy `AUTH_DISABLED=true` maps to `APP_MODE=admin`
 
 ## Files to Watch
 
